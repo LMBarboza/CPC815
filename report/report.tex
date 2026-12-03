@@ -1,0 +1,410 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{hyperref}
+
+\graphicspath{{figures/}}
+
+\title{Physics-Informed Neural Networks for the 2D Helmholtz Equation}
+\author{Leon Barboza\\CPC815 --- Physics-based Machine Learning, 2026.3}
+\date{}
+
+\begin{document}
+\maketitle
+
+We solve the Helmholtz equation with a PINN and study how the accuracy changes as the wave number grows from
+$k = 1$ to $k = 10$, and which hyperparameters (depth, width, activation, learning rate, number of collocation
+points, training steps) matter. We then treat $k$ as unknown and recover it, together with $u$, from observations of
+the solution.
+
+%==============================================================================
+\section{The problem}
+\label{sec:problem}
+
+Find $u$ such that
+\begin{equation}
+  \Delta u + k^2 u = q \quad \text{in } \Omega = [-1,1]^2, \qquad u = 0 \quad \text{on } \partial\Omega.
+  \label{eq:helmholtz}
+\end{equation}
+The forcing $q$ is manufactured from the exact solution $u(x,y) = (x+y)\sin(c_1\pi x)\sin(c_2\pi y)$, and we take
+$c_1 = c_2 = k$:
+\begin{equation}
+  u(x,y) = (x+y)\,\sin(k\pi x)\,\sin(k\pi y).
+  \label{eq:exact}
+\end{equation}
+The forcing is then computed from \eqref{eq:exact} by automatic differentiation, $q = \Delta u + k^2 u$. Since the
+boundary condition holds only for integer $k$, where $\sin(\pm k\pi) = 0$, we use $k = 1,\dots,10$. The forcing
+grows like $k^2$, from $\max|q|\approx 24$ at $k = 1$ to about 3300 at $k = 10$, where the solution oscillates 10
+times along each axis (Figure~\ref{fig:problem}).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{problem.pdf}
+  \caption{Exact solution $u$ (top) and forcing $q$ (bottom) for $k = 1, 2, 5, 10$.}
+  \label{fig:problem}
+\end{figure}
+
+%==============================================================================
+\section{Direct problem}
+\label{sec:direct}
+
+\subsection{PINN formulation}
+
+The trial function $u_\theta(x,y)$ is a multilayer perceptron with 4 hidden layers of 32 neurons and $\tanh$
+activation by default. It is trained with Adam, starting from a learning rate $\eta = 10^{-3}$ that decays by a
+factor 0.98 every 5000 steps. At every step we draw $N_r$ new uniform points $x_r^{(i)}\in\Omega$ and project the
+same coordinates onto the four edges to obtain the boundary points $x_b^{(i)}$. The loss is
+\begin{equation}
+  J(\theta) = \lambda_r J_r(\theta) + \lambda_b J_b(\theta), \qquad
+  J_r = \frac{1}{N_r}\sum_{i=1}^{N_r}\left|\frac{R\big(x_r^{(i)};\theta\big)}{k^2}\right|^2, \qquad
+  J_b = \sum_{\text{edges}}\frac{1}{N_r}\sum_{i=1}^{N_r}\left|u_\theta\big(x_b^{(i)}\big)\right|^2,
+  \label{eq:direct-loss}
+\end{equation}
+with $R = \Delta u_\theta + k^2 u_\theta - q$, $\lambda_r = 1$ and $\lambda_b = 20$. During training we record
+$J_r$, $J_b$ and the relative error $\|u_\theta - u\|_2/\|u\|_2$ on a $201\times201$ grid.
+
+\subsection{\texorpdfstring{Baseline: $k = 1$}{Baseline: k = 1}}
+
+With the default network, $N_r = 256$ and 20\,000 steps, the relative error is about 4\%. The boundary loss drops
+quickly and the PDE loss slowly, and the error follows the PDE loss.
+
+\subsection{\texorpdfstring{Experiment 1: the baseline network for increasing $k$}{Experiment 1: the baseline network for increasing k}}
+
+With all hyperparameters fixed, the baseline breaks down abruptly. The error is 2--3\% for $k = 1, 2$, about 17\%
+for $k = 3$, and 100\% for every $k\ge4$ (Table~\ref{tab:direct}, Figure~\ref{fig:direct-baseline}), which is the
+error of the trivial prediction $u_\theta\equiv0$. Indeed, for $k\ge4$ the final $J_r$ is about 60, the same as
+that of $u_\theta = 0$. The network satisfies the boundary condition with $u_\theta\approx0$ and stays there: the
+zero function is a local minimum that a small $\tanh$ network, biased towards smooth functions, cannot leave when
+the target oscillates $k$ times across the domain.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{direct_exp1_predictions.pdf}
+  \caption{Baseline network: predictions (top) and absolute errors (bottom) for $k = 1, 2, 3, 5, 10$. For $k\ge4$
+  the prediction is $u_\theta\approx0$.}
+  \label{fig:direct-baseline}
+\end{figure}
+
+\subsection{Experiment 2: hyperparameters}
+
+We vary one hyperparameter at a time around the baseline, at $k = 3$ (partial failure) and $k = 5$ (complete
+failure). Table~\ref{tab:study} collects the results.
+
+\paragraph{Width and depth.} At $k = 3$ capacity helps: 128 neurons per layer lower the error from about 17\% to 7\%,
+and 6 hidden layers to 4\%, while 2 layers are not enough. At $k = 5$ no network size improves upon the trivial
+solution.
+
+\paragraph{Activation.} We compare $\tanh$ with $\sin$, which oscillates like the solution, and with \texttt{gelu}
+and \texttt{swish}, which are smooth ReLU-like functions. At $k = 3$ every alternative beats $\tanh$ (about 20\%):
+\texttt{gelu} gives 3\%, $\sin$ and \texttt{swish} 6\%. At $k = 5$ all four fail, and only \texttt{swish} (80\%) and
+\texttt{gelu} (98\%) move slightly away from $u_\theta = 0$. $\sin$ does not help at $k = 5$ because with Glorot
+initialization the pre-activations are small, so $\sin z\approx z$ and the network still starts smooth.
+
+\paragraph{Learning rate.} $\eta = 10^{-3}$ is the best of the three. With $10^{-4}$ the $k = 3$ network is still far
+from the solution after 20\,000 steps (error above 100\%), and with $10^{-2}$ training is erratic (about 90\%). At
+$k = 5$ the learning rate makes no difference.
+
+\paragraph{Collocation points.} At $k = 5$ a wavelength is 0.4, so 256 random points give only a few points per
+oscillation in each direction. More points help at $k = 3$ ($N_r = 4096$: about 4\%). At $k = 5$ the 4096-point run
+is the only one in this study that leaves $u_\theta = 0$, but it converges to a wrong field (about 130\%).
+
+\paragraph{Training steps.} At $k = 3$ training length is decisive: 5000 steps give more than 100\%, 20\,000 about
+20\% and 60\,000 about 2\%. At $k = 5$ three times more steps change nothing, since once at $u_\theta = 0$ the
+network stays there.
+
+In short, every hyperparameter matters near the breaking point $k = 3$, where each of them lowers the error by a
+factor of 3--10, but none of them alone makes the baseline solve $k = 5$.
+
+\begin{table}[ht]
+  \centering
+  \caption{One hyperparameter at a time around the baseline (bold: baseline value). Relative error.}
+  \label{tab:study}
+  \small\setlength{\tabcolsep}{4pt}
+  \begin{tabular}{llcc}
+    \toprule
+    hyperparameter & value & $k = 3$ & $k = 5$ \\
+    \midrule
+    width & \textbf{32} / 64 / 128 & 17\% / 11\% / 6.7\% & 100\% / 100\% / 100\% \\
+    depth & 2 / \textbf{4} / 6 & 289\% / 17\% / 3.9\% & 100\% / 100\% / 100\% \\
+    activation & \textbf{tanh} / sin / gelu / swish & 20\% / 5.6\% / 3.1\% / 5.6\% & 100\% / 100\% / 98\% / 80\% \\
+    $\eta$ & $10^{-4}$ / $\mathbf{10^{-3}}$ / $10^{-2}$ & 330\% / 20\% / 89\% & 100\% / 100\% / 100\% \\
+    $N_r$ & \textbf{256} / 1024 / 4096 & 20\% / 13\% / 4.3\% & 100\% / 100\% / 129\% \\
+    steps & 5000 / \textbf{20\,000} / 60\,000 & 132\% / 20\% / 2.3\% & 100\% / 100\% / 100\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Experiment 3: Fourier features}
+
+Raising $k$ also raises the frequencies of the solution and exposes spectral bias: networks fit low frequencies
+first, and at $k = 10$ the solution is almost entirely high frequency. Following Tancik et
+al.\ (2020), we map the input $\mathbf{x} = (x,y)$ to
+\begin{equation}
+  \gamma(\mathbf{x}) = \left[\cos(2\pi B\mathbf{x}),\ \sin(2\pi B\mathbf{x})\right], \qquad
+  B\in\mathbb{R}^{64\times2}, \quad B_{ij}\sim\mathcal{N}(0,\sigma^2),
+\end{equation}
+before the MLP, with $B$ drawn once and kept fixed.
+
+\paragraph{\texorpdfstring{Choosing the scale $\sigma$.}{Choosing the scale sigma.}} The solution contains frequencies up to $k/2$ cycles per unit length, so
+$\sigma$ should be of that order. With 64 neurons per layer and $N_r = 2048$ at $k = 10$, $\sigma = 1$ gives about
+60\%, and $\sigma = 3$ and 5 give 20\% and 15\%, while a plain MLP gives 100\%. We keep $\sigma = 3$: it is close to
+the best at $k = 10$, and less prone than a large $\sigma$ to add spurious high frequencies at small $k$.
+
+\paragraph{All wave numbers.} Fourier features remove the breakdown (Table~\ref{tab:direct},
+Figure~\ref{fig:direct-tuned}). The error stays below 10\% for every $k\le9$ (about 1\% for $k = 1, 2$ and 4--9\%
+for $k = 3$--9) and is about 20\% at $k = 10$, against 100\% for the baseline at every $k\ge4$.
+
+\paragraph{\texorpdfstring{Larger budget at $k = 10$.}{Larger budget at k = 10.}} With 128 neurons per layer, $N_r = 4096$ and 40\,000 steps, the error at
+$k = 10$ drops from about 20\% to about 6\% (Figure~\ref{fig:direct-k10}). The remaining error is smooth and is
+largest near the corners $(-1,-1)$ and $(1,1)$, where $|u|$ peaks.
+
+\begin{table}[ht]
+  \centering
+  \caption{Direct problem: relative error for increasing $k$ after 20\,000 steps. Baseline: $4\times32$ $\tanh$ MLP,
+  $N_r = 256$. Fourier features: $\sigma = 3$, $4\times64$, $N_r = 2048$.}
+  \label{tab:direct}
+  \begin{tabular}{rcc}
+    \toprule
+    $k$ & baseline MLP & Fourier features \\
+    \midrule
+     1 & 2.7\%  & 1.5\%  \\
+     2 & 2.1\%  & 0.94\% \\
+     3 & 17\%   & 4.5\%  \\
+     4 & 100\%  & 3.9\%  \\
+     5 & 100\%  & 9.4\%  \\
+     6 & 100\%  & 5.5\%  \\
+     7 & 100\%  & 8.3\%  \\
+     8 & 100\%  & 6.2\%  \\
+     9 & 100\%  & 8.9\%  \\
+    10 & 100\%  & 20\%   \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{direct_tuned_predictions.pdf}
+  \caption{Fourier-feature network: predictions (top) and absolute errors (bottom) for $k = 1, 3, 5, 8, 10$.}
+  \label{fig:direct-tuned}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{direct_best_k10.pdf}
+  \caption{$k = 10$ with the larger Fourier-feature network (128 neurons per layer, $N_r = 4096$, 40\,000 steps):
+  relative error about 6\%.}
+  \label{fig:direct-k10}
+\end{figure}
+
+\clearpage
+%==============================================================================
+\section{Inverse problem}
+\label{sec:inverse}
+
+\subsection{PINN formulation}
+
+We now treat the wave number as unknown and, from observations of $u$ and the known forcing $q$, recover both $u$
+and $k$. The problem is that of Section~\ref{sec:problem}, with $q$ computed for the true $k$, but $k$ becomes an
+unknown $\hat k$ appended to the trainable parameters, and we have $N_d$ observations
+$\{(x_d^{(i)}, u_d^{(i)})\}$ of the solution. The loss is
+\begin{gather}
+  J(\theta,\hat k) = \lambda_r J_r + \lambda_b J_b + \lambda_d J_d, \nonumber\\
+  J_r = \frac{1}{N_r}\sum_{i=1}^{N_r}\left|R\big(x_r^{(i)};\theta,\hat k\big)\right|^2, \qquad
+  J_d = \frac{1}{N_d}\sum_{i=1}^{N_d}\left|u_\theta\big(x_d^{(i)}\big) - u_d^{(i)}\right|^2,
+  \label{eq:inverse-loss}
+\end{gather}
+with $R = \Delta u_\theta + \hat k^2 u_\theta - q$, $J_b$ as in the direct problem, $\lambda_r = 1$ and
+$\lambda_b = \lambda_d = 20$. Unlike the direct problem, $R$ is not divided by $k^2$, since $k$ is unknown;
+Experiment 4 tests a scaling factor computed from the known forcing instead. We train $\log\hat k^2$ instead of
+$\hat k^2$, starting from $\hat k_0 = 1.5$ in every run. The data are the exact $u$ at every collocation point of
+each batch, and besides the relative error of $u_\theta$ we report the relative error of the recovered wave number,
+$|\hat k - k|/k$.
+
+\subsection{\texorpdfstring{Baseline: $k = 1$}{Baseline: k = 1}}
+
+With the default network, $N_r = 256$ and 20\,000 steps, the field is recovered to about 3\%, but
+$\hat k\approx0.84$ is still 16\% too low. $\hat k$ first moves away from the guess and then gradually goes towards
+the true value.
+
+\subsection{\texorpdfstring{Experiment 1: the baseline network for increasing $k$}{Experiment 1: the baseline network for increasing k}}
+
+With all hyperparameters fixed, the baseline recovers $k$ only at $k = 1$ (Table~\ref{tab:inverse}). From $k = 2$
+on, $\hat k$ collapses (0.53 at $k = 2$, 0.21 at $k = 3$) although $u$ is still within 5--16\%. For $k\ge5$ the
+network cannot represent $u$ (100--145\% error), and $\hat k$ wanders far from the truth, ending anywhere between 2
+and 15.
+
+\subsection{Experiment 2: Fourier features}
+
+Using the network that solved the direct problem ($\sigma = 3$, 64 neurons per layer, $N_r = 2048$), the field is
+fitted better (5--17\% error for every $k$), but $k$ is still not recovered: for every $k\ge2$, $\hat k$ drifts down
+from the initial guess and ends between 0.3 and 2.1 (Table~\ref{tab:inverse}, Figure~\ref{fig:inverse-khist}).
+
+The final loss terms (Table~\ref{tab:balance}) give a glimpse of why. $J_r$ dominates the loss and grows quickly with
+$k$: it is about 40 times $\lambda_d J_d$ at $k = 1$ and about 2500 times at $k = 10$. The optimizer therefore
+spends its effort on the residual, while the data term, which is what ties $u_\theta$ and hence $\hat k$ to the true
+solution, carries almost no weight.
+
+\subsection{Experiment 3: training budget}
+
+We train for 60\,000 steps and compare two schedules: the default decay ($\eta\leftarrow0.98\,\eta$ every 5000
+steps) and a faster one (0.85) that ends with a much smaller step. The relative error in $k$ is
+
+\begin{center}
+  \begin{tabular}{rccc}
+    \toprule
+    $k$ & 20\,000 steps (Exp.~2) & 60\,000 steps, decay 0.98 & 60\,000 steps, decay 0.85 \\
+    \midrule
+     1 & 67\% & 18\% & 2.4\% \\
+     5 & 84\% & 90\% & 85\% \\
+    10 & 79\% & 73\% & 81\% \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+More training helps only at $k = 1$, where the faster decay brings $\hat k$ to within 2.4\% and $u$ to 0.3\%. At
+$k = 5$ and 10, $\hat k$ stays wrong, since a longer budget does not change the balance of the loss.
+
+\subsection{Experiment 4: scaling the residual}
+
+Experiment 2 shows the residual term overwhelming the data. In the direct problem we divided $R$ by $k^2$. Here $k$
+is unknown, but $q$ is known and its size grows like $k^2$, so we divide $R$ by
+\begin{equation}
+  s = \frac{\mathrm{rms}(q)}{\mathrm{rms}(q|_{k=1})}, \qquad
+  \mathrm{rms}(q) = \Big(\frac{1}{N}\sum_{j=1}^{N} q(x_j)^2\Big)^{1/2},
+\end{equation}
+the root mean square of $q$ over the evaluation grid. This gives $s = 1$, 3.46, 7.53, 13.2, 20.6, 29.5, 52.3, 81.6
+for $k = 1, 2, 3, 4, 5, 6, 8, 10$; at $k = 1$, $s = 1$ and the run matches Experiment 2. Dividing $R$ by $s$ is the
+same as setting $\lambda_r = 1/s^2$: the exact pair $(u, k)$ still makes every term zero, and only the balance between
+the terms changes. Everything else is as in Experiment 2.
+
+With the scaling, $k$ is recovered to 4--9\% for every $k\ge3$, and the error in $u$ drops to 1--3\%
+(Table~\ref{tab:inverse}, Figure~\ref{fig:inverse-scaling}). At $k = 1$ the results are unchanged, as expected, and
+$k = 2$ improves only partly (39\% error in $k$). In every run $\hat k$ ends slightly below the true value. $J_r$ is
+now 12--56 times $\lambda_d J_d$ for every $k$, instead of 40--2500 times, and at $k = 10$ the data term ends about
+40 times lower than without the scaling (Table~\ref{tab:balance}).
+
+With the scaling, the longer budget of Experiment 3 (60\,000 steps, decay 0.85) now pays off: $k$ is recovered to
+below 1\% at $k = 5$ and 10, and $u$ to below 1\%.
+
+\begin{center}
+  \begin{tabular}{rccc}
+    \toprule
+    $k$ & error in $k$, no scaling (Exp.~3) & error in $k$, scaled & error in $u$, scaled \\
+    \midrule
+     1 & 2.4\% & 2.4\% & 0.3\% \\
+     5 & 85\%  & 0.3\% & 0.4\% \\
+    10 & 81\%  & 0.7\% & 0.8\% \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\begin{table}[ht]
+  \centering
+  \caption{Inverse problem after 20\,000 steps: relative error of $u_\theta$ and recovered $\hat k$ (initial guess
+  1.5). Fourier features: $\sigma = 3$, $4\times64$, $N_r = 2048$.}
+  \label{tab:inverse}
+  \small
+  \begin{tabular}{rcccccc}
+    \toprule
+    & \multicolumn{2}{c}{baseline MLP} & \multicolumn{2}{c}{Fourier features} &
+      \multicolumn{2}{c}{Fourier features, scaled $R$} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+    $k$ & error in $u$ & $\hat k$ & error in $u$ & $\hat k$ & error in $u$ & $\hat k$ \\
+    \midrule
+     1 & 2.7\% & 0.84 & 5.2\% & 0.33 & 5.2\% & 0.33 \\
+     2 & 5.5\% & 0.53 & 5.0\% & 0.33 & 3.5\% & 1.22 \\
+     3 & 16\%  & 0.21 & 5.0\% & 0.60 & 1.2\% & 2.74 \\
+     4 & 46\%  & 0.59 & 4.8\% & 0.52 & 1.1\% & 3.73 \\
+     5 & 135\% & 8.21 & 5.9\% & 0.78 & 1.5\% & 4.79 \\
+     6 & 145\% & 8.40 & 8.2\% & 0.74 & 1.6\% & 5.74 \\
+     8 & 135\% & 14.5 & 12\%  & 0.94 & 2.0\% & 7.68 \\
+    10 & 101\% & 2.04 & 17\%  & 2.13 & 3.3\% & 9.55 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[ht]
+  \centering
+  \caption{Final loss terms of the Fourier-feature network after 20\,000 steps, without and with the scaled
+  residual.}
+  \label{tab:balance}
+  \begin{tabular}{rcccc}
+    \toprule
+    & \multicolumn{2}{c}{no scaling} & \multicolumn{2}{c}{scaled $R$} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    $k$ & $J_r$ & $\lambda_d J_d$ & $J_r$ & $\lambda_d J_d$ \\
+    \midrule
+     1 & 0.318 & 0.0074 & 0.318  & 0.0074 \\
+     5 & 8.15  & 0.0108 & 0.0198 & 0.00064 \\
+    10 & 183   & 0.0745 & 0.0206 & 0.00175 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{inverse_exp2_khistory.pdf}
+    \caption{No scaling}
+  \end{subfigure}
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{inverse_exp4_khistory.pdf}
+    \caption{Scaled residual}
+  \end{subfigure}
+  \caption{Fourier-feature network: $\hat k/k$ during training.}
+  \label{fig:inverse-khist}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{inverse_exp4_uerror.pdf}
+  \end{subfigure}
+  \begin{subfigure}{0.49\textwidth}
+    \includegraphics[width=\textwidth]{inverse_exp4_kerror.pdf}
+  \end{subfigure}
+  \caption{Fourier-feature network after 20\,000 steps, without (\texttt{normalize\_residual = False}) and with the
+  scaled residual: relative error in $u$ (left) and in $k$ (right).}
+  \label{fig:inverse-scaling}
+\end{figure}
+
+\clearpage
+%==============================================================================
+\section{Summary}
+\label{sec:summary}
+
+\paragraph{Direct problem.}
+\begin{enumerate}
+  \item The baseline PINN fails abruptly: about 3\% up to $k = 2$, 17\% at $k = 3$, and the trivial solution
+  $u_\theta = 0$ (100\% error) for every $k\ge4$.
+  \item Hyperparameters help only near the breaking point. At $k = 3$, width, depth, activation, $N_r$ or training
+  length each lower the error by 3--10$\times$, while at $k = 5$ none of them escapes $u_\theta = 0$. $\eta = 10^{-3}$
+  was best.
+  \item The bottleneck is spectral bias: Fourier features with $\sigma = 3$ solve every $k\le9$ within 10\% and reach
+  6\% at $k = 10$ with a larger budget.
+\end{enumerate}
+
+\paragraph{Inverse problem.}
+\begin{enumerate}
+  \item Without scaling, the inverse problem is solved only at $k = 1$: 16\% error in $k$ after 20\,000 steps, and
+  2.4\% after 60\,000 steps with a faster decay.
+  \item The baseline MLP fails to recover $k$ for $k\ge2$ and cannot represent $u$ for $k\ge5$, even with $u$
+  observed at every collocation point.
+  \item Fourier features without scaling fit $u$ to 5--17\%, but $\hat k$ drifts to wrong values (0.3--2.1). $J_r$ is
+  40--2500 times larger than $\lambda_d J_d$, so the data barely constrain the solution, and more training does not
+  change this.
+  \item Dividing $R$ by $s = \mathrm{rms}(q)/\mathrm{rms}(q|_{k=1})$, equivalent to $\lambda_r = 1/s^2$, fixes this:
+  $k$ within 4--9\% for $k\ge3$ after 20\,000 steps, and within 0.3\% ($k = 5$) and 0.7\% ($k = 10$) after 60\,000
+  steps with decay 0.85.
+  \item Recovering $k$ therefore depends on the balance of the loss terms more than on the network or the training
+  budget. With scaling, $k = 1$ and 2 remain the hard cases at 20\,000 steps (67\% and 39\% error in $k$).
+\end{enumerate}
+
+
+\end{document}
