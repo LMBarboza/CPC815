@@ -223,9 +223,9 @@ __marimo__/
 .streamlit/secrets.toml
 
 # LaTeX build files
-report/*.aux
-report/*.log
-report/*.out
+report/**/*.aux
+report/**/*.log
+report/**/*.out
 report/figures/
 
 # Reference papers and notes

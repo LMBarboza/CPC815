@@ -1,0 +1,429 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{hyperref}
+
+\graphicspath{{figures/}}
+
+\title{Learning Solution Operators with FNO and DeepONet\\for Anti-Plane Elasticity and 2D Burgers}
+\author{Leon Barboza\\CPC815 --- Physics-based Machine Learning, 2026.3}
+\date{}
+
+\newcommand{\G}{\mathcal{G}}
+
+\begin{document}
+\maketitle
+
+We learn two solution operators from data: the map from a random Young's modulus field to the displacement of a
+clamped sheet in anti-plane shear, and the map from a random initial velocity to the solution of the 2D viscous
+Burgers equations at a fixed time. We train a Fourier Neural Operator (FNO)~\cite{li2020} and a DeepONet~\cite{lu2021}
+with an MLP branch or a CNN branch on 11 datasets: smooth and discontinuous inputs, different correlation lengths,
+and anisotropic inputs. We vary the hyperparameters the assignment names: Fourier modes, padding, width and depth
+for the FNO; sensor resolution, latent dimension, branch and trunk widths and the branch architecture for DeepONet.
+We relate the results to the comparison of Lu et al.~\cite{lu2022}.
+
+The code is in \texttt{src/oplab/}. The experiments run from the notebooks \texttt{OperatorDatasets},
+\texttt{FNO}, \texttt{DeepONet} and \texttt{Comparison} in \texttt{notebooks/}, and every run is stored in
+\texttt{results/operators\_*.jsonl}, from which the tables below are generated.
+
+%==============================================================================
+\section{Problems and datasets}
+\label{sec:data}
+
+Both problems live on $\Omega = [-1,1]^2$, sampled on a $32 \times 32$ grid, and every dataset has 1200 samples
+generated with \texttt{pbml-data}: the first 1000 for training and the last 200 for testing.
+
+\paragraph{Elasticity.} $\nabla\cdot(\mu\nabla w) + f = 0$ in $\Omega$, $w = 0$ on $\partial\Omega$, with
+$\mu = E/[2(1+\nu)]$ and a fixed body force $f$. The operator is $\G_{el} : E \mapsto w$. Two families of inputs are
+generated from a smooth Gaussian field $g$ (Figure~\ref{fig:data}a):
+\emph{binary} fields, where $E \in \{0.3, 8.0\}$ is a thresholded $g$ with sharp interfaces (contrast 27), and
+\emph{log-normal} fields $E = \bar E \exp(0.5\,g)$. Soft regions deflect most, so the minimum of $w$ sits in the
+soft phase.
+
+\paragraph{Burgers.} $\partial_t\mathbf{u} + (\mathbf{u}\cdot\nabla)\mathbf{u} = \nu\nabla^2\mathbf{u}$ with
+$\nu = 0.02$ on the doubly periodic square. The operator $\G_B : \mathbf{u}_0 \mapsto \mathbf{u}(\cdot, T)$ with
+$T = 1$ maps two channels to two channels (Figure~\ref{fig:data}b). Advection transports and steepens the
+initial structures and viscosity smooths them.
+
+\paragraph{Correlation lengths.} The correlation length $\ell$ is the width, in grid points, of the Gaussian kernel
+that smooths white noise into $g$, independently along $x$ and $y$. We use $\ell_x \times \ell_y = 3\times3$,
+$6\times6$, $12\times12$ and the anisotropic $12\times3$ for both elasticity families, and $3\times3$, $6\times6$
+and $12\times3$ for Burgers: 11 datasets in all.
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[b]{0.29\textwidth}
+    \includegraphics[width=\textwidth]{data_binary.pdf}
+    \caption{Binary $E$ and $w$.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.67\textwidth}
+    \includegraphics[width=\textwidth]{data_burgers.pdf}
+    \caption{Burgers: $u_0, v_0$ and $u(T), v(T)$ for $\ell = 3\times3$, $6\times6$, $12\times3$.}
+  \end{subfigure}
+  \caption{One training sample per dataset. In the $12\times3$ fields the features are long in $x$ and short in
+  $y$.}
+  \label{fig:data}
+\end{figure}
+
+\paragraph{Spectral content.} Figure~\ref{fig:truncation} shows the relative $L^2$ error of keeping only the
+lowest $m \times m$ Fourier modes of each field (the modes an FNO layer keeps). The Burgers initial conditions are
+band-limited: a few modes represent them exactly. The nonlinear advection spreads the solution into higher modes, but
+it remains smooth: 4 modes per axis leave about 3\% error and 8 modes about 0.1\%. The elasticity outputs decay more
+slowly, about 1\% at 12 modes, because $w$ is not periodic: its periodic extension has a kink at the boundary. The
+binary inputs decay slowest of all, at 10--30\% error even with 12 modes. An FNO with 12 modes therefore sees a strongly low-passed version of the binary
+interfaces in its spectral path, and has to recover the rest through its pointwise path.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.33\textwidth]{data_truncation_binary.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{data_truncation_lognormal.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{data_truncation_burgers.pdf}
+  \caption{Relative $L^2$ error of keeping only the lowest $m\times m$ Fourier modes of the inputs (dashed) and
+  outputs (solid), averaged over the test set.}
+  \label{fig:truncation}
+\end{figure}
+
+%==============================================================================
+\section{Methods}
+\label{sec:methods}
+
+\paragraph{FNO.} The input field and the grid coordinates $(x, y)$ are lifted pointwise to $d_v = 32$
+channels. Four Fourier layers $v \leftarrow \sigma(Wv + \mathcal{F}^{-1}[R\cdot\mathcal{F}v])$ with GELU
+activations follow (none after the last), and a pointwise network of 128 neurons projects to the output channels.
+The spectral weight $R$ multiplies the lowest $12\times12$ modes. Since \texttt{rfft2} keeps only non-negative
+frequencies along the second axis, $R$ is stored as two complex blocks, one for the positive and one for the
+negative frequencies of the first axis~\cite{li2020}. Before the Fourier layers the field can be zero-padded by a
+fraction \texttt{pad\_frac} of the grid on each side, and the padding is cropped before the projection. The
+baseline uses \texttt{pad\_frac} $= 0.125$ (4 cells) for elasticity and 0 for Burgers (Section~\ref{sec:fno}). It has
+2.37\,M parameters, 99.6\% of them in the spectral weights.
+
+\paragraph{DeepONet.} $\G(q)(x,y)_c = \sum_{k=1}^p b_{c,k}(q)\,t_k(x,y) + b_{0,c}$. The branch receives the input on
+an $n\times n$ sensor grid (a bilinear resize of the $32\times32$ field, $n = 16$ by default) and returns $p\cdot C$
+coefficients. For Burgers ($C = 2$) they are split into one set of coefficients per velocity component, with a shared
+trunk. The \emph{MLP branch} flattens the sensors into 4 layers of 128 $\tanh$ neurons. The \emph{CNN branch} is the
+encoder of the assignment: three blocks of $3\times3$ convolution, ReLU and $2\times2$ average pooling with 16, 32
+and 64 channels, then a dense layer. The trunk has 4 layers of 128 $\tanh$ neurons and a $\tanh$ output layer of size
+$p = 64$. With $p = 64$ the model has 149\,k parameters with the MLP branch and 98\,k with the CNN branch.
+
+\paragraph{Training and evaluation.} Inputs are standardized per channel and outputs divided by their standard
+deviation. The loss is the mean relative $L^2$ error over a batch of 20 functions. For DeepONet, each function in
+the batch contributes 256 random grid nodes, so the targets are grid values and need no interpolation. Adam starts at
+$10^{-3}$ and decays by 0.9 every 1000 (FNO) or 2000 (DeepONet) steps. The FNO trains for 5000 steps and DeepONet for
+20\,000: in a calibration on binary $6\times6$, doubling either budget changed the error by less than 10\%. We report
+the mean relative $L^2$ test error over the 200 test functions, on the full grid and in physical units. Every
+configuration is trained with 3 seeds, one run at a time on an NVIDIA GB10 (JAX, Flax). Tables give the seed mean
+with the seed standard deviation as a subscript, and training times exclude compilation.
+
+%==============================================================================
+\section{FNO}
+\label{sec:fno}
+
+\paragraph{Modes and padding.} Table~\ref{tab:modes_pad} and Figure~\ref{fig:fno}a vary the number of modes per
+axis and the padding on the $\ell = 6$ datasets.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/modes_pad.tex}
+  \caption{FNO test error (\%) vs. the number of modes and \texttt{pad\_frac} on the $6\times6$ datasets (3 seeds;
+  seed standard deviations 0.01--0.14\,\% for elasticity and below 0.11\,\% for Burgers). Last row: mean training
+  time over the four mode settings.}
+  \label{tab:modes_pad}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Padding is the most sensitive setting, and only for Burgers.} Without padding the Burgers error is
+  1.1--1.2\% for every number of modes; with padding it is 2.5--3.5\%. Burgers is periodic, and the FFT treats the
+  domain as periodic. Zero padding breaks that wrap-around, so the network has to learn the transport across the
+  boundary through a band of zeros.
+  \item \textbf{For elasticity, padding matters much less than expected.} The assignment expects a strong effect for
+  the non-periodic Dirichlet problem. We see it only at 16 modes on binary inputs (2.8 $\to$ 2.2\%). At 4--12 modes the
+  differences are 0.1--0.4\,\% on binary inputs and within the seed noise on log-normal ones. Two factors explain it. First, $w = 0$
+  on $\partial\Omega$, so the periodic extension of $w$ is continuous (only its derivative jumps): the
+  ``wrap-around'' discontinuity that padding is meant to remove is weak here. Second, the $(x, y)$ input channels
+  tell the network where the boundary is (see below). Padding also costs 40--80\% more training time, because the
+  grid grows from $32^2$ to $40^2$ or $48^2$.
+  \item \textbf{Modes beyond 8 buy nothing.} The error is flat from 8 to 16 modes on all three problems, while the
+  parameters grow from 1.06\,M to 4.2\,M. With 4 modes, Burgers is still at 1.2\% and binary at 2.7--3.1\%. The
+  truncation curves (Figure~\ref{fig:truncation}) explain the first: Burgers solutions live in the lowest modes. For the
+  binary problem, the spectral path cannot carry the interfaces at any $m \le 16$ (Figure~\ref{fig:truncation}), so
+  the pointwise path $Wv$ and the nonlinearities rebuild them, and more modes add little.
+\end{itemize}
+
+\paragraph{Width, depth and coordinates.} Table~\ref{tab:fno_arch} and Figure~\ref{fig:fno}b. Width 32 is enough:
+width 64 costs four times the parameters and 2.5 times the training time for no gain. Two Fourier layers are clearly
+too few (binary 3.0\%, Burgers 1.9\%), and 6 layers are no better than 4 beyond the noise. Removing the $(x, y)$
+input channels raises the elasticity errors by about 25\% and leaves Burgers unchanged. This matches the physics:
+the Dirichlet boundary breaks translation invariance, so the network needs to know where it is, while the periodic
+Burgers problem is translation invariant.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/fno_arch.tex}
+  \caption{FNO test error (\%) vs. width, depth and the coordinate input channels (12 modes; padding 0.125 for
+  elasticity and 0 for Burgers).}
+  \label{tab:fno_arch}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \begin{subfigure}[b]{0.58\textwidth}
+    \includegraphics[width=\textwidth]{fno_modes_pad_heatmap.pdf}
+    \caption{Modes $\times$ padding.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.4\textwidth}
+    \includegraphics[width=\textwidth]{fno_depth.pdf}
+    \caption{Depth.}
+  \end{subfigure}
+  \caption{FNO hyperparameters on the $6\times6$ datasets.}
+  \label{fig:fno}
+\end{figure}
+
+\paragraph{All datasets.} The baseline errors are in the first column of Table~\ref{tab:main}. Log-normal inputs are
+the easiest (0.4--0.9\%), then Burgers (1.1--1.6\%), then binary inputs (1.1--7.1\%). Binary $3\times3$ is the
+hardest dataset: its training error reaches 1.5\% but the test error stays at 7\%, so 1000 samples of such fine
+microstructures are not enough to generalize.
+
+%==============================================================================
+\section{DeepONet}
+\label{sec:deeponet}
+
+\paragraph{MLP vs. CNN branch.} Table~\ref{tab:main} (last two columns). The CNN branch beats the MLP branch on
+every dataset, by 1.1--1.7$\times$ on elasticity and 2.1--2.4$\times$ on Burgers, with two thirds of the parameters.
+On elasticity DeepONet ranks the datasets as the FNO does, but even the CNN branch's errors are 2--6 times the FNO's.
+On Burgers it fails: 30--63\% with the MLP branch and 14--26\% with the CNN branch.
+
+The learning curves (Figure~\ref{fig:curves}) show the cause. On Burgers the training error falls to 6--16\%, but
+the test error flattens after a few thousand steps (and rises again for the MLP branch on $3\times3$). This is a
+generalization failure, not a lack of training. The periodic Burgers flow is translation-equivariant: shifting
+$\mathbf{u}_0$ shifts $\mathbf{u}(T)$. The MLP branch sees $2\times256$ sensor values at fixed positions and must
+learn this symmetry from 1000 examples. The convolutions of the CNN branch have it built in, up to the last dense
+layer, which is why the CNN branch halves the error.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/deeponet.tex}
+  \caption{DeepONet test error (\%) vs. the sensor grid ($p = 64$) and the latent dimension $p$ ($16\times16$
+  sensors) on the $6\times6$ datasets (3 seeds; seed standard deviations below 1\% of the error in most cases).}
+  \label{tab:deeponet}
+\end{table}
+
+\paragraph{Sensors.} Table~\ref{tab:deeponet}, top. The two branches respond to the sensor resolution in opposite
+ways. The CNN branch improves steadily with more sensors (binary 11.4 $\to$ 8.8 $\to$ 7.9\%, Burgers 25 $\to$ 21
+$\to$ 16\%), because its parameter count grows only through the last dense layer. The MLP branch gets
+\emph{worse} with more sensors (binary 10.2 $\to$ 13.0 $\to$ 17.6\%, log-normal 1.5 $\to$ 2.0 $\to$ 3.6\%). Its first
+layer has $128\,n^2$ weights (times 2 for Burgers), and more inputs give it more ways to overfit 1000 functions. For an MLP branch
+the sensor grid acts as a regularizer, not as a resolution limit.
+
+\paragraph{Latent dimension and widths.} Table~\ref{tab:deeponet}, bottom, and Table~\ref{tab:sizes}. For the CNN
+branch $p = 16$ is too small (binary 13.7\%), and the error saturates at $p = 64$--128. For the MLP branch the error
+barely moves from $p = 32$ upwards, and Burgers stays at 45\% for every $p$. Branch and trunk widths from 64 to 256
+change little: the widest branch overfits log-normal inputs (2.9\% against 2.0\%), and the widest trunk only doubles
+the training time. Capacity and basis size are not the bottleneck; the branch's inductive bias is.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/sizes.tex}
+  \caption{DeepONet (MLP branch) test error (\%) vs. the branch and trunk widths (4 layers each, $p = 64$).}
+  \label{tab:sizes}
+\end{table}
+
+\paragraph{Periodic trunk features.} For periodic problems Lu et al.~\cite{lu2022} replace the trunk input $(x, y)$
+by Fourier features, which makes every basis function $t_k$ exactly periodic. We tried
+\[
+  (x, y) \mapsto \bigl(\cos(\pi k x), \sin(\pi k x), \cos(\pi k y), \sin(\pi k y)\bigr)_{k = 1,\dots,4}
+\]
+on the Burgers datasets (Table~\ref{tab:harmonics}). They change nothing: every difference is within one or two seed
+standard deviations. The raw-coordinate trunk already fits the periodic training solutions (6--16\% training error).
+What fails is the branch's generalization, which no change of the trunk can fix.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/harmonics.tex}
+  \caption{DeepONet test error (\%) on Burgers with the raw coordinates or $K = 4$ periodic harmonics as trunk input.}
+  \label{tab:harmonics}
+\end{table}
+
+%==============================================================================
+\section{Comparison}
+\label{sec:comparison}
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/main.tex}
+  \caption{Test relative $L^2$ error (\%) of the three baselines on every dataset (mean over 3 seeds, with the seed
+  standard deviation as a subscript). Best per row in bold.}
+  \label{tab:main}
+\end{table}
+
+\paragraph{Accuracy.} The FNO is the most accurate on all 11 datasets (Table~\ref{tab:main}). It beats the better
+DeepONet (CNN branch) by 2--3$\times$ on log-normal inputs, 2.5--6$\times$ on binary inputs and 13--19$\times$ on
+Burgers. Every gap is far larger than the seed noise. The error distributions barely overlap
+(Figure~\ref{fig:hist}): on binary $6\times6$ the FNO's median sample error is 1.9\%, against 8.5\% for the CNN
+branch. The FNO's distribution has the longest tail, though: its worst sample is 6 times its median, against about
+twice for DeepONet. Binary samples with many thin interfaces are much harder than the rest for the FNO.
+
+\paragraph{Discontinuous inputs.} The binary inputs cost every model a factor of 2.4--8 against the log-normal inputs
+with the same correlation length. For DeepONet the factor is nearly constant (5--7): the coarse sensor grid and the global
+branch blur the interfaces at any length scale. For the FNO the factor falls from 7.9 at $\ell = 3$ to 2.4 at
+$\ell = 12$. Its error on smooth inputs is already at the floor at any $\ell$ (0.4--0.9\%), but on binary inputs it
+follows the density of interfaces, which the retained modes and the grid resolve less well as the inclusions shrink.
+Within this study the FNO is the more accurate model on discontinuous inputs, but also the one whose accuracy depends
+most on them.
+
+\paragraph{Correlation length and anisotropy.} Figure~\ref{fig:length}. All models improve as $\ell$ grows. The FNO
+gains most on binary inputs (7.1 $\to$ 2.2 $\to$ 1.1\%), while on log-normal inputs it is flat above $\ell = 6$ and
+DeepONet catches up (the gap shrinks from $3\times$ at $\ell = 6$ to $2\times$ at $\ell = 12$). The anisotropic
+$12\times3$ fields behave like their short direction for the FNO: binary $12\times3$ (2.4\%) is as hard as
+$6\times6$, and Burgers $12\times3$ as hard as $6\times6$. The exception is log-normal $12\times3$, the easiest dataset
+of all for the FNO (0.37\%). DeepONet's $12\times3$ errors lie between its $6\times6$ and $12\times12$ errors, and
+for Burgers $12\times3$ is clearly its easiest case (14\% with the CNN branch).
+
+\paragraph{Cost.} Table~\ref{tab:cost}. The FNO has 16--24 times more parameters, and each step costs 5--7 times as
+much as a DeepONet step. Because it needs a quarter of the steps, its training time (14\,s) is still comparable to
+DeepONet's (8--11\,s). DeepONet predicts the 200 test fields 20 times faster: one dense branch pass per function and
+a dot product with a trunk basis that is the same for all functions, against four FFT layers per function on the
+(padded) grid.
+
+\begin{table}[ht]
+  \centering
+  \small
+  \input{tables/cost.tex}
+  \caption{Cost of the baselines on the GB10, averaged over the datasets: parameters (elasticity), training time
+  without compilation, and the time to predict the 200 test fields on the full grid.}
+  \label{tab:cost}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.33\textwidth]{cmp_length_binary.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{cmp_length_lognormal.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{cmp_length_burgers.pdf}
+  \caption{Test error vs. the isotropic correlation length (error bars: seed standard deviation). Hollow
+  squares: the anisotropic $12\times3$ datasets, plotted at $\ell_x = 12$.}
+  \label{fig:length}
+\end{figure}
+
+%==============================================================================
+\section{Representative results}
+\label{sec:representative}
+
+Figures~\ref{fig:fields_el} and~\ref{fig:fields_b} show each model's prediction for the test sample where the MLP
+branch is worst (seed-0 models), Figure~\ref{fig:hist} the test error distributions and Figure~\ref{fig:curves} the
+learning curves.
+
+On elasticity the FNO's error map is almost blank (1.8\%). The MLP branch gets the shape of the deflection but
+overshoots its minimum and blurs the inclusion boundaries. The CNN branch's error is smaller and lies along the
+stiff/soft interfaces, where the gradient of $w$ jumps. On Burgers the FNO reproduces both velocity components to
+1.7\%. The MLP branch places the large structure correctly but gets the smaller features wrong (71\%), and the CNN
+branch's error is spread over the whole domain (29\%): neither DeepONet has learned how the flow moves the features of
+the initial condition. On its own worst Burgers samples the CNN branch smooths out the fronts that the advection has
+steepened, and its error maps show the ripples of a sum of smooth trunk functions with slightly wrong coefficients
+(\texttt{DeepONet.ipynb}). 
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{cmp_fields_binary_6x6_c0.pdf}
+  \includegraphics[width=\textwidth]{cmp_fields_lognormal_6x6_c0.pdf}
+  \caption{Elasticity, $6\times6$: input, true $w$, and each model's prediction and absolute error on the test
+  sample where the MLP branch is worst. Top: binary; bottom: log-normal. The error colour scale is shared across
+  the three models.}
+  \label{fig:fields_el}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{cmp_fields_burgers_6x6_c0.pdf}
+  \includegraphics[width=\textwidth]{cmp_fields_burgers_6x6_c1.pdf}
+  \caption{Burgers $6\times6$: $u$ (top) and $v$ (bottom) components, as in Figure~\ref{fig:fields_el}.}
+  \label{fig:fields_b}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.33\textwidth]{cmp_hist_binary_6x6.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{cmp_hist_lognormal_6x6.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{cmp_hist_burgers_6x6.pdf}
+  \caption{Distribution of the per-sample test error on the $6\times6$ datasets (seed-averaged errors, log
+  scale).}
+  \label{fig:hist}
+\end{figure}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.33\textwidth]{fno_baseline_curves_binary.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{fno_baseline_curves_lognormal.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{fno_baseline_curves_burgers.pdf}\\
+  \includegraphics[width=0.33\textwidth]{don_baseline_curves_binary.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{don_baseline_curves_lognormal.pdf}\hfill
+  \includegraphics[width=0.33\textwidth]{don_baseline_curves_burgers.pdf}
+  \caption{Learning curves (seed-averaged) of the FNO (top) and DeepONet (bottom): test error (solid) and training loss
+  (dashed).}
+  \label{fig:curves}
+\end{figure}
+
+%==============================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{The two operators.} The FNO was the more accurate model on every dataset, by a small factor on smooth
+elasticity inputs and by more than an order of magnitude on Burgers. It also converged in fewer steps. DeepONet was
+cheaper to evaluate and had fewer parameters, but at 1000 training functions its accuracy was limited by its
+branch net: more capacity (width, $p$), more sensors or a periodic trunk did not help it, and a better inductive bias
+(the CNN) did. The FNO's spectral convolution is translation-equivariant by construction and acts on the whole field at
+once. That suits both problems here, and especially the periodic Burgers flow.
+
+\paragraph{Relation to Lu et al.~\cite{lu2022}.} Lu et al. compare the two operators on 16 benchmarks and conclude
+that their ``performance \ldots is comparable for relatively simple settings''. On 1D Burgers they report 1.9--2.3\%
+for FNO, DeepONet and POD-DeepONet, and on piecewise-constant Darcy flow, the analogue of our binary elasticity,
+``all the methods have errors around 2\%''. Our FNO errors are of the same order (1.1--2.2\% on Burgers and binary
+$6\times6$), but even our better DeepONet (CNN branch) is 4--10 times worse than that. The difference lies in the extensions their DeepONets use and
+ours do not. Their DeepONet takes Fourier features in the trunk for periodic problems and normalizes the outputs
+pointwise, and their POD variant replaces the trunk by the POD modes of the training data. Our experiments isolate which part
+matters here. Periodic trunk features, their fix for periodic problems, did not move our Burgers error, while
+replacing the MLP branch by a CNN halved it. For 2D fields at this data size, the branch architecture limits
+DeepONet more than the trunk does.
+
+The tricks named in the assignment map onto our hyperparameters as follows.
+\begin{itemize}
+  \item \emph{Feature expansion.} Appending $(x, y)$ to the FNO input, which Lu et al. treat as a feature
+  expansion, improved elasticity by about 25\% and did nothing for the periodic Burgers problem. The
+  DeepONet analogue, periodic trunk features, did not help on its own (Table~\ref{tab:harmonics}).
+  \item \emph{Positive/negative mode weights.} With \texttt{rfft2} the second axis has only non-negative
+  frequencies, so the retained block of the first axis needs separate weights for its positive and negative
+  frequencies. Our \texttt{SpectralConv2d} implements this, which doubles the spectral parameters for a given
+  \texttt{modes}. It is the reason the FNO has millions of parameters, and why the mode count, not the width, dominates
+  its size.
+  \item \emph{Mode truncation as a hyperparameter.} Truncation is a strong regularizer: 8 modes per axis were as good
+  as 16 on every problem, and 4 modes cost little except on binary inputs. The required number of modes follows the
+  spectral content of the output (Figure~\ref{fig:truncation}) rather than that of the input.
+  \item \emph{Padding for non-periodic domains.} Padding helped elasticity only at the largest mode count, and it
+  hurt the periodic Burgers problem by a factor of 2.5. Padding should be chosen according to the boundary
+  conditions, not used by default. In Lu et al. padding appears mainly as a way to embed non-rectangular domains (dFNO+,
+  gFNO+), where they report that ``zero padding leads to large error'' and use other fills instead.
+\end{itemize}
+
+\paragraph{Limitations.} All results are at $32\times32$ resolution with 1000 training functions and fixed
+step budgets. DeepONet in particular may benefit more than the FNO from more data, POD trunks or output normalization,
+which we did not try. Training times on the GB10 have a few percent of run-to-run noise.
+
+\begin{thebibliography}{9}
+\bibitem{lu2022} L.~Lu, X.~Meng, S.~Cai, Z.~Mao, S.~Goswami, Z.~Zhang, G.~E.~Karniadakis, A comprehensive and fair
+  comparison of two neural operators (with practical extensions) based on FAIR data, arXiv:2111.05512 (2021).
+\bibitem{li2020} Z.~Li, N.~Kovachki, K.~Azizzadenesheli, B.~Liu, K.~Bhattacharya, A.~Stuart, A.~Anandkumar,
+  Fourier Neural Operator for parametric partial differential equations, ICLR 2021, arXiv:2010.08895.
+\bibitem{lu2021} L.~Lu, P.~Jin, G.~Pang, Z.~Zhang, G.~E.~Karniadakis, Learning nonlinear operators via DeepONet,
+  Nature Machine Intelligence 3 (2021) 218--229.
+\end{thebibliography}
+
+\end{document}
