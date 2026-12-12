@@ -76,6 +76,7 @@ class Config:
     cnn_widths: tuple[int, ...] = (16, 32, 64)
     trunk_layers: int = 4
     trunk_size: int = 128
+    trunk_harmonics: int = 0
     don_activation: str = "tanh"
     batch_points: int = 256
 

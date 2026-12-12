@@ -112,18 +112,30 @@ class CnnBranch(nn.Module):
         return nn.Dense(self.latent)(q.reshape(-1))
 
 
+def periodic_features(xy, harmonics: int):
+    """``cos(pi k x), sin(pi k x), cos(pi k y), sin(pi k y)`` for ``k = 1..harmonics``: exactly 2-periodic in each axis."""
+    k = jnp.pi * jnp.arange(1, harmonics + 1, dtype=xy.dtype)
+    angles = (xy[..., :, None] * k).reshape(*xy.shape[:-1], -1)
+    return jnp.concatenate([jnp.cos(angles), jnp.sin(angles)], axis=-1)
+
+
 class Trunk(nn.Module):
-    """Trunk net: ``(x, y) -> p`` basis functions, with the activation applied to the output as well."""
+    """Trunk net: ``(x, y) -> p`` basis functions, with the activation applied to the output as well.
+
+    With ``harmonics > 0`` the coordinates are first expanded into periodic Fourier features, so every basis function
+    is periodic on ``[-1, 1)^2``.
+    """
 
     latent: int
     num_layers: int = 4
     layer_size: int = 128
     activation: str = "tanh"
+    harmonics: int = 0
 
     @nn.compact
     def __call__(self, xy):
         act = get_activation(self.activation)
-        t = xy
+        t = periodic_features(xy, self.harmonics) if self.harmonics > 0 else xy
         for _ in range(self.num_layers):
             t = act(DenseLayer(self.layer_size)(t))
         return act(DenseLayer(self.latent)(t))
@@ -163,7 +175,7 @@ def build_model(cfg, out_channels: int) -> nn.Module:
             branch = CnnBranch(branch_out, tuple(cfg.cnn_widths))
         else:
             raise ValueError(f"Unknown branch {cfg.branch!r}; choose 'mlp' or 'cnn'")
-        trunk = Trunk(cfg.latent_dim, cfg.trunk_layers, cfg.trunk_size, cfg.don_activation)
+        trunk = Trunk(cfg.latent_dim, cfg.trunk_layers, cfg.trunk_size, cfg.don_activation, cfg.trunk_harmonics)
         return DeepONet(branch=branch, trunk=trunk, latent=cfg.latent_dim, out_channels=out_channels)
     raise ValueError(f"Unknown model {cfg.model!r}; choose 'fno' or 'deeponet'")
 

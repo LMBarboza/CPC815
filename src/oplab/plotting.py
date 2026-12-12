@@ -110,6 +110,9 @@ def _value(r, name):
     return name(r) if callable(name) else r.summary()[name]
 
 
+_METRIC_LABELS = {"final_error": "test relative L2 error", "median_error": "median test relative L2 error"}
+
+
 def _name(key) -> str:
     return getattr(key, "__name__", str(key)).replace("_", " ")
 
@@ -134,9 +137,9 @@ def plot_sweep(results, x, group=None, metric: str = "final_error", title=None, 
     if logx:
         ax.set_xscale("log", base=2)
     ax.set_xlabel(_name(x))
-    ax.set_ylabel(metric.replace("_", " "))
+    ax.set_ylabel(_METRIC_LABELS.get(metric, metric.replace("_", " ")))
     if group:
-        ax.legend(frameon=False, title=_name(group), fontsize=9)
+        ax.legend(frameon=False, title=None if callable(group) else _name(group), fontsize=9)
     ax.set_title(title or f"{metric.replace('_', ' ')} vs {_name(x)}")
     _style(ax)
     fig.tight_layout()
@@ -181,7 +184,7 @@ def plot_grouped_bars(results, category: str, group_fn, metric: str = "final_err
     cats = list(dict.fromkeys(_value(r, category) for r in results))
     groups = list(dict.fromkeys(group_fn(r) for r in results))
     width = 0.8 / len(groups)
-    fig, ax = plt.subplots(figsize=(max(7, 0.9 * len(cats) * len(groups)), 4.5))
+    fig, ax = plt.subplots(figsize=(min(12, max(7, 0.4 * len(cats) * len(groups))), 4.5))
     for g_i, g in enumerate(groups):
         for c_i, c in enumerate(cats):
             vals = [_value(r, metric) for r in results if group_fn(r) == g and _value(r, category) == c]
@@ -190,7 +193,7 @@ def plot_grouped_bars(results, category: str, group_fn, metric: str = "final_err
                        color=SERIES_COLORS[g_i % len(SERIES_COLORS)], label=g if c_i == 0 else None)
     ax.set_xticks(range(len(cats)), cats, rotation=30, ha="right")
     ax.set_yscale("log")
-    ax.set_ylabel(metric.replace("_", " "))
+    ax.set_ylabel(_METRIC_LABELS.get(metric, metric.replace("_", " ")))
     ax.legend(frameon=False)
     ax.set_title(title or f"{metric.replace('_', ' ')} per {category}")
     _style(ax)
