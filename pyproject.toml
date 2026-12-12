@@ -25,7 +25,7 @@ requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "pinnlab"
+module-name = ["pinnlab", "oplab"]
 
 [tool.uv.sources]
 pbml-data = { git = "https://github.com/romulomontalvao/physics-based-ml-coppe-ufrj", rev = "ed9f9f9" }
