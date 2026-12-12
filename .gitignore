@@ -230,3 +230,6 @@ report/figures/
 
 # Reference papers and notes
 /*.pdf
+
+# Generated operator-learning datasets
+data/

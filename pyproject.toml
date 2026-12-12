@@ -7,8 +7,10 @@ dependencies = [
     "jax[cuda13]>=0.11.2,<0.12",
     "flax>=0.12.12",
     "optax>=0.2.9",
-    "numpy>=2.5",
+    "numpy>=2.2",
     "matplotlib>=3.11",
+    "pbml-data",
+    "devito>=4.8.23",
 ]
 
 [dependency-groups]
@@ -24,6 +26,9 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "pinnlab"
+
+[tool.uv.sources]
+pbml-data = { git = "https://github.com/romulomontalvao/physics-based-ml-coppe-ufrj", rev = "ed9f9f9" }
 
 [tool.uv]
 constraint-dependencies = [
