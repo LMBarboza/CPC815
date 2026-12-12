@@ -34,19 +34,29 @@ class RunResult:
     inference_time: float
     u_pred: np.ndarray | None = None
     params: Any = None
+    seed_errors: np.ndarray | None = None
 
     @property
     def final_error(self) -> float:
         """Mean relative L2 error over the test set at the end of training."""
-        return float(self.test_errors.mean())
+        return float(np.mean(self.test_errors, dtype=np.float64))
 
     @property
     def median_error(self) -> float:
-        return float(np.median(self.test_errors))
+        return float(np.median(np.asarray(self.test_errors, np.float64)))
 
     @property
     def best_error(self) -> float:
         return float(self.history["test_error"].min())
+
+    @classmethod
+    def from_record(cls, record: dict) -> "RunResult":
+        """Rebuild a result (without fields or parameters) from a line written by ``save_results``."""
+        h = record["history"]
+        history = History(step=list(h["step"]), metrics={k: list(v) for k, v in h.items() if k != "step"},
+                          wall_time=record["wall_time_s"])
+        return cls(Config.from_dict(record), history, np.asarray(record["test_errors"]), record["n_params"],
+                   record["inference_ms"] / 1e3)
 
     def summary(self) -> dict:
         """One row for a results table."""
@@ -59,6 +69,8 @@ class RunResult:
             "n_params": self.n_params,
             "wall_time_s": round(self.history.wall_time, 1),
             "inference_ms": round(1e3 * self.inference_time, 2),
+            **({"final_error_std": float(np.std(self.seed_errors)), "n_seeds": len(self.seed_errors)}
+               if self.seed_errors is not None else {}),
         }
 
 
@@ -127,12 +139,32 @@ def run(cfg: Config, verbose: bool = True, keep_fields: bool = True) -> RunResul
     inference_time = time.perf_counter() - start
 
     u_pred = np.asarray(u_pred)
-    errors = np.asarray(relative_l2(u_pred, ds.u_test))
+    errors = np.asarray(relative_l2(u_pred, ds.u_test), np.float64)
     result = RunResult(cfg, history, errors, count_params(params), inference_time)
     if keep_fields:
         result.u_pred = u_pred
         result.params = jax.device_get(params)
     return result
+
+
+def average_seeds(results: list[RunResult]) -> list[RunResult]:
+    """Merge runs that differ only in ``seed``: histories, per-sample errors and times are averaged.
+
+    ``seed_errors`` keeps the mean test error of each seed, and the fields and parameters are those of the first run.
+    """
+    groups: dict[Config, list[RunResult]] = {}
+    for r in results:
+        groups.setdefault(r.config.with_(seed=0), []).append(r)
+    merged = []
+    for cfg, rs in groups.items():
+        rs = sorted(rs, key=lambda r: r.config.seed)
+        history = History(step=list(rs[0].history.step),
+                          metrics={k: list(np.mean([r.history[k] for r in rs], axis=0)) for k in rs[0].history.metrics},
+                          wall_time=float(np.mean([r.history.wall_time for r in rs])))
+        merged.append(RunResult(cfg, history, np.mean([r.test_errors for r in rs], axis=0), rs[0].n_params,
+                                float(np.mean([r.inference_time for r in rs])), u_pred=rs[0].u_pred,
+                                params=rs[0].params, seed_errors=np.array([r.final_error for r in rs])))
+    return merged
 
 
 def expand_grid(base: Config, **axes) -> list[Config]:
@@ -163,8 +195,11 @@ def _fmt(value) -> str:
     return value.label if isinstance(value, DataSpec) else str(value)
 
 
-def sweep(base: Config, keep_fields: bool = True, workers: int = 2, **axes) -> list[RunResult]:
-    """Run every combination in ``axes`` (each run in its own process, ``workers`` at a time)."""
+def sweep(base: Config, keep_fields: bool = True, workers: int = 1, **axes) -> list[RunResult]:
+    """Run every combination in ``axes``, each run in its own process, ``workers`` at a time.
+
+    Keep ``workers = 1`` when training times matter: concurrent runs share the GPU.
+    """
     configs = expand_grid(base, **axes)
     label = lambda cfg: ", ".join(f"{n}={_fmt(getattr(cfg, n))}" for n in axes)
     results: list[RunResult | None] = [None] * len(configs)
@@ -183,7 +218,8 @@ def sweep(base: Config, keep_fields: bool = True, workers: int = 2, **axes) -> l
 def results_table(results: list[RunResult], columns: list[str]) -> str:
     """Plain-text table of config fields and metrics."""
     rows = [r.summary() for r in results]
-    cols = columns + ["final_error", "median_error", "n_params", "wall_time_s"]
+    std = ["final_error_std"] if "final_error_std" in rows[0] else []
+    cols = columns + ["final_error", *std, "median_error", "n_params", "wall_time_s"]
     fmt = lambda v: f"{v:.3g}" if isinstance(v, float) else str(v)
     cells = [[fmt(row[c]) for c in cols] for row in rows]
     widths = [max(len(c), *(len(r[i]) for r in cells)) for i, c in enumerate(cols)]
@@ -202,6 +238,15 @@ def save_results(results: list[RunResult], path: str | Path, tag: str = "") -> N
             fh.write(json.dumps(record) + "\n")
 
 
-def load_results(path: str | Path) -> list[dict]:
+def load_results(path: str | Path, tag: str | None = None) -> list[RunResult]:
+    """Results saved by ``save_results``, optionally only those with ``tag``; the latest run of each config wins."""
     with Path(path).open() as fh:
-        return [json.loads(line) for line in fh if line.strip()]
+        records = [json.loads(line) for line in fh if line.strip()]
+    latest = {}
+    for rec in records:
+        if tag is None or rec["tag"] == tag:
+            latest[(rec["tag"], json.dumps({k: v for k, v in rec.items() if k in _CONFIG_KEYS or k.startswith("data.")}, sort_keys=True))] = rec
+    return [RunResult.from_record(rec) for rec in latest.values()]
+
+
+_CONFIG_KEYS = set(Config().to_dict())

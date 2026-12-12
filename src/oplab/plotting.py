@@ -10,6 +10,8 @@ from matplotlib.ticker import MaxNLocator
 
 from pinnlab.plotting import SERIES_COLORS, _style
 
+from .analysis import truncation_curve
+
 INPUT_NAMES = {"elasticity": ["E"], "burgers": ["u_0", "v_0"]}
 OUTPUT_NAMES = {"elasticity": ["w"], "burgers": ["u(T)", "v(T)"]}
 
@@ -104,27 +106,38 @@ def plot_learning_curves(results, label_fn, title="Learning curves"):
 
 
 def _value(r, name):
-    return r.summary()[name]
+    """A summary field of a run, or ``name(r)`` when ``name`` is a function."""
+    return name(r) if callable(name) else r.summary()[name]
 
 
-def plot_sweep(results, x: str, group: str | None = None, metric: str = "final_error", title=None, logx=False):
-    """Metric vs. one config field, one line per ``group`` value."""
+def _name(key) -> str:
+    return getattr(key, "__name__", str(key)).replace("_", " ")
+
+
+def plot_sweep(results, x, group=None, metric: str = "final_error", title=None, logx=False):
+    """Metric vs. ``x``, one line per ``group`` value; ``x`` and ``group`` are summary fields or functions of a run.
+
+    Seed-averaged runs get error bars of one standard deviation over the seeds.
+    """
     series = defaultdict(list)
     for r in results:
-        series[_value(r, group) if group else ""].append((_value(r, x), _value(r, metric)))
+        err = r.summary().get(f"{metric}_std") if isinstance(metric, str) else None
+        series[_value(r, group) if group else ""].append((_value(r, x), _value(r, metric), err))
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for i, (name, points) in enumerate(series.items()):
-        xs, ys = zip(*sorted(points))
-        ax.plot(xs, ys, marker="o", markersize=7, linewidth=1.5, color=SERIES_COLORS[i % len(SERIES_COLORS)],
-                label=f"{name}" if group else None)
+        xs, ys, errs = zip(*sorted(points))
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        ax.plot(xs, ys, marker="o", markersize=7, linewidth=1.5, color=color, label=f"{name}" if group else None)
+        if all(e is not None for e in errs):
+            ax.errorbar(xs, ys, yerr=errs, fmt="none", ecolor=color, elinewidth=1.2, capsize=4)
     ax.set_yscale("log")
     if logx:
         ax.set_xscale("log", base=2)
-    ax.set_xlabel(x)
+    ax.set_xlabel(_name(x))
     ax.set_ylabel(metric.replace("_", " "))
     if group:
-        ax.legend(frameon=False, title=group, fontsize=9)
-    ax.set_title(title or f"{metric.replace('_', ' ')} vs {x}")
+        ax.legend(frameon=False, title=_name(group), fontsize=9)
+    ax.set_title(title or f"{metric.replace('_', ' ')} vs {_name(x)}")
     _style(ax)
     fig.tight_layout()
     return fig
@@ -179,5 +192,42 @@ def plot_grouped_bars(results, category: str, group_fn, metric: str = "final_err
     ax.legend(frameon=False)
     ax.set_title(title or f"{metric.replace('_', ' ')} per {category}")
     _style(ax)
+    fig.tight_layout()
+    return fig
+
+
+def plot_truncation(datasets, modes=range(1, 17), title="Error of keeping only the lowest Fourier modes"):
+    """Relative L2 error of the mode-truncated input (dashed) and output (solid) vs. number of modes."""
+    modes = list(modes)
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    for i, ds in enumerate(datasets):
+        color = SERIES_COLORS[i % len(SERIES_COLORS)]
+        ax.plot(modes, truncation_curve(ds.u_train, modes), color=color, linewidth=1.8, label=ds.spec.label)
+        ax.plot(modes, truncation_curve(ds.q_train, modes), color=color, linewidth=1.0, linestyle="--")
+    ax.set_yscale("log")
+    ax.set_xlabel("modes kept per axis")
+    ax.set_ylabel("relative L2 truncation error")
+    ax.legend(frameon=False, ncol=2, fontsize=9)
+    ax.set_title(f"{title}\n(solid: output, dashed: input)", fontsize=11)
+    _style(ax)
+    fig.tight_layout()
+    return fig
+
+
+def plot_model_comparison(results, labels, ds, sample: int, channel: int = 0):
+    """One test sample: input and truth, then prediction and error of each run (rows)."""
+    problem = ds.spec.problem
+    q, u = ds.q_test[sample, ..., channel], ds.u_test[sample, ..., channel]
+    u_style = _symmetric(u) if problem == "burgers" else dict(cmap="plasma", vmin=u.min(), vmax=u.max())
+    errs = [np.abs(r.u_pred[sample, ..., channel] - u) for r in results]
+    emax = max(float(e.max()) for e in errs)
+    fig, axs = plt.subplots(1, 2 + 2 * len(results), figsize=(3.0 * (2 + 2 * len(results)), 3.6))
+    _field(axs[0], ds, q, f"input {INPUT_NAMES[problem][channel]}",
+           **(_symmetric(q) if problem == "burgers" else dict(cmap="viridis")))
+    _field(axs[1], ds, u, f"true {OUTPUT_NAMES[problem][channel]}", **u_style)
+    for k, (r, label, err) in enumerate(zip(results, labels, errs)):
+        _field(axs[2 + 2 * k], ds, r.u_pred[sample, ..., channel], label, **u_style)
+        _field(axs[3 + 2 * k], ds, err, f"|error| (rel. {r.test_errors[sample]:.1e})", cmap="Blues", vmin=0, vmax=emax)
+    fig.suptitle(f"{ds.spec.label}, test sample #{sample}")
     fig.tight_layout()
     return fig

@@ -101,8 +101,31 @@ class Config:
         d["cnn_widths"] = list(self.cnn_widths)
         return d
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Config":
+        """Inverse of ``to_dict``; unknown keys (metrics) are ignored."""
+        names = {f.name for f in fields(cls)} - {"data"}
+        data = DataSpec(**{k[5:]: v for k, v in d.items() if k.startswith("data.")})
+        kwargs = {k: v for k, v in d.items() if k in names}
+        if "cnn_widths" in kwargs:
+            kwargs["cnn_widths"] = tuple(kwargs["cnn_widths"])
+        return cls(data=data, **kwargs)
+
     def diff(self, other: "Config" | None = None) -> dict:
         """Fields that differ from ``other`` (default ``Config()``)."""
         other = other or Config()
         return {f.name: getattr(self, f.name) for f in fields(self)
                 if getattr(self, f.name) != getattr(other, f.name)}
+
+
+CORRELATION_LENGTHS = [(3.0, 3.0), (6.0, 6.0), (12.0, 12.0), (12.0, 3.0)]
+BURGERS_CORRELATION_LENGTHS = [(3.0, 3.0), (6.0, 6.0), (12.0, 3.0)]
+
+
+def study_datasets() -> dict[str, list[DataSpec]]:
+    """The datasets of the study, grouped as ``binary``, ``lognormal`` and ``burgers``."""
+    groups = {f: [DataSpec(problem="elasticity", field=f, length_scale_x=a, length_scale_y=b)
+                  for a, b in CORRELATION_LENGTHS] for f in ("binary", "lognormal")}
+    groups["burgers"] = [DataSpec(problem="burgers", length_scale_x=a, length_scale_y=b)
+                         for a, b in BURGERS_CORRELATION_LENGTHS]
+    return groups
