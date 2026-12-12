@@ -165,8 +165,10 @@ def plot_heatmaps(results, x: str, y: str, panel: str = "dataset", metric: str =
         ax.set_xticks(range(len(xs)), [f"{v:g}" for v in xs])
         ax.set_yticks(range(len(ys)), [f"{v:g}" for v in ys])
         ax.set_xlabel(x)
-        ax.set_ylabel(y)
+        if ax is axs[0, 0]:
+            ax.set_ylabel(y)
         ax.set_title(str(name), fontsize=10)
+    fig.subplots_adjust(wspace=0.15)
     cbar = fig.colorbar(im, ax=axs[0].tolist(), shrink=0.9)
     cbar.set_label(f"log10 {metric.replace('_', ' ')}")
     if title:

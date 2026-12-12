@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from typing import Callable, Sequence
 
 import jax.numpy as jnp
 from flax import linen as nn
 from jax import random
+from jax.tree_util import tree_leaves
 
 from pinnlab.models import DenseLayer, get_activation
 
@@ -167,5 +169,5 @@ def build_model(cfg, out_channels: int) -> nn.Module:
 
 
 def count_params(params) -> int:
-    from jax.tree_util import tree_leaves
-    return int(sum(p.size for p in tree_leaves(params)))
+    """Number of real parameters; works on arrays and on the shapes returned by ``jax.eval_shape``."""
+    return int(sum(math.prod(p.shape) for p in tree_leaves(params)))

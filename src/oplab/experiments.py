@@ -195,22 +195,33 @@ def _fmt(value) -> str:
     return value.label if isinstance(value, DataSpec) else str(value)
 
 
-def sweep(base: Config, keep_fields: bool = True, workers: int = 1, **axes) -> list[RunResult]:
+def sweep(base: Config, keep_fields: bool = True, workers: int = 1, cache: str | Path | None = None,
+          tag: str = "", **axes) -> list[RunResult]:
     """Run every combination in ``axes``, each run in its own process, ``workers`` at a time.
 
-    Keep ``workers = 1`` when training times matter: concurrent runs share the GPU.
+    Keep ``workers = 1`` when training times matter: concurrent runs share the GPU. With ``cache``, runs already saved
+    in that JSON-lines file under ``tag`` are loaded instead of trained (they carry no fields or parameters), and each
+    new run is appended to it as soon as it finishes, so an interrupted sweep resumes where it stopped.
     """
     configs = expand_grid(base, **axes)
     label = lambda cfg: ", ".join(f"{n}={_fmt(getattr(cfg, n))}" for n in axes)
-    results: list[RunResult | None] = [None] * len(configs)
+    cached = {}
+    if cache is not None and Path(cache).exists():
+        cached = {r.config: r for r in load_results(cache, tag=tag)}
+    results: list[RunResult | None] = [cached.get(cfg) for cfg in configs]
+    todo = [i for i, r in enumerate(results) if r is None]
+    if cache is not None:
+        print(f"{len(configs) - len(todo)}/{len(configs)} runs loaded from {Path(cache).name} [{tag}]", flush=True)
     done = 0
     with ThreadPoolExecutor(max_workers=workers) as threads:
-        futures = {threads.submit(run_isolated, cfg, keep_fields): i for i, cfg in enumerate(configs)}
+        futures = {threads.submit(run_isolated, configs[i], keep_fields): i for i in todo}
         for future in as_completed(futures):
             i = futures[future]
             r = results[i] = future.result()
+            if cache is not None:
+                save_results([r], cache, tag=tag)
             done += 1
-            print(f"[{done:>2}/{len(configs)}] {label(configs[i]):<50} test rel. L2 = {r.final_error:.2e}"
+            print(f"[{done:>2}/{len(todo)}] {label(configs[i]):<50} test rel. L2 = {r.final_error:.2e}"
                   f"  ({r.history.wall_time:.0f}s)", flush=True)
     return results
 
