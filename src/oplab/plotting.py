@@ -10,7 +10,6 @@ from matplotlib.ticker import MaxNLocator
 
 from pinnlab.plotting import SERIES_COLORS, _style
 
-from .analysis import truncation_curve
 
 INPUT_NAMES = {"elasticity": ["E"], "burgers": ["u_0", "v_0"]}
 OUTPUT_NAMES = {"elasticity": ["w"], "burgers": ["u(T)", "v(T)"]}
@@ -196,24 +195,6 @@ def plot_grouped_bars(results, category: str, group_fn, metric: str = "final_err
     ax.set_ylabel(_METRIC_LABELS.get(metric, metric.replace("_", " ")))
     ax.legend(frameon=False)
     ax.set_title(title or f"{metric.replace('_', ' ')} per {category}")
-    _style(ax)
-    fig.tight_layout()
-    return fig
-
-
-def plot_truncation(datasets, modes=range(1, 17), title="Error of keeping only the lowest Fourier modes"):
-    """Relative L2 error of the mode-truncated input (dashed) and output (solid) vs. number of modes."""
-    modes = list(modes)
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    for i, ds in enumerate(datasets):
-        color = SERIES_COLORS[i % len(SERIES_COLORS)]
-        ax.plot(modes, truncation_curve(ds.u_train, modes), color=color, linewidth=1.8, label=ds.spec.label)
-        ax.plot(modes, truncation_curve(ds.q_train, modes), color=color, linewidth=1.0, linestyle="--")
-    ax.set_yscale("log")
-    ax.set_xlabel("modes kept per axis")
-    ax.set_ylabel("relative L2 truncation error")
-    ax.legend(frameon=False, ncol=2, fontsize=9)
-    ax.set_title(f"{title}\n(solid: output, dashed: input)", fontsize=11)
     _style(ax)
     fig.tight_layout()
     return fig

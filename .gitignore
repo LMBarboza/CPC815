@@ -226,7 +226,7 @@ __marimo__/
 report/**/*.aux
 report/**/*.log
 report/**/*.out
-report/figures/
+report/pinns/figures/
 
 # Reference papers and notes
 /*.pdf

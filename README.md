@@ -4,8 +4,7 @@
 
 - `report/operators/report.pdf`: the report (source: `report/operators/report.tex`; its tables are generated from
   `results/` by `report/operators/tables.py`).
-- `notebooks/OperatorDatasets.ipynb`: generates the 11 elasticity and Burgers datasets with `pbml-data` and studies
-  their spectral content.
+- `notebooks/OperatorDatasets.ipynb`: generates the elasticity and Burgers datasets with `pbml-data`.
 - `notebooks/FNO.ipynb`: FNO on every dataset; modes, padding, width, depth and coordinate inputs.
 - `notebooks/DeepONet.ipynb`: DeepONet with MLP and CNN branches; sensors, latent dimension, widths, periodic trunk
   features.
@@ -19,7 +18,7 @@ generates any that are missing.
 
 ## Helmholtz PINN
 
-- `report/report.pdf`: the report (source: `report/report.tex`).
+- `report/pinns/report.pdf`: the report (source: `report/pinns/report.tex`).
 - `notebooks/Helmholtz2D.ipynb`: direct problem, executed, with all outputs.
 - `notebooks/Helmholtz2DInverse.ipynb`: inverse problem, executed, with all outputs.
 - `src/pinnlab/`: code used by the notebooks (problem, networks, losses, training, plotting).
@@ -28,7 +27,7 @@ generates any that are missing.
 ## Running
 
 `uv sync`, then `./start_jupyter.sh`, and open the notebooks. The figures used by the reports are written to
-`report/figures/` and `report/operators/figures/` when the notebooks run.
+`report/pinns/figures/` and `report/operators/figures/` when the notebooks run.
 
 Hardware: NVIDIA DGX Spark (GB10 Grace Blackwell, 20-core Arm CPU, 128 GB unified memory), JAX 0.11.2 on CUDA.
 XLA on the GB10 occasionally segfaults, so every operator training runs in its own process and is retried if it

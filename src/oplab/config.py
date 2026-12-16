@@ -32,7 +32,7 @@ class DataSpec:
 
     @property
     def label(self) -> str:
-        """Short human-readable name, e.g. ``binary 6x3`` or ``burgers 12x3``."""
+        """Short human-readable name, e.g. ``binary 6x3`` or ``burgers 6x6``."""
         kind = self.field if self.problem == "elasticity" else "burgers"
         return f"{kind} {self.length_scale_x:g}x{self.length_scale_y:g}"
 
@@ -119,8 +119,8 @@ class Config:
                 if getattr(self, f.name) != getattr(other, f.name)}
 
 
-CORRELATION_LENGTHS = [(3.0, 3.0), (6.0, 6.0), (12.0, 12.0), (12.0, 3.0)]
-BURGERS_CORRELATION_LENGTHS = [(3.0, 3.0), (6.0, 6.0), (12.0, 3.0)]
+CORRELATION_LENGTHS = [(3.0, 3.0), (6.0, 6.0), (12.0, 12.0), (6.0, 3.0)]
+BURGERS_CORRELATION_LENGTHS = [(3.0, 3.0), (6.0, 6.0), (6.0, 3.0)]
 
 
 def study_datasets() -> dict[str, list[DataSpec]]:
