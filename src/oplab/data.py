@@ -1,4 +1,4 @@
-"""Generating, caching, loading and normalizing the pbml-data datasets."""
+"""Generating, caching, loading and normalizing the operator datasets."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ class Normalizer:
 
 
 def sensors(q: jnp.ndarray, n_sensors: int) -> jnp.ndarray:
-    """Input fields ``(N, ny, nx, C)`` on an ``n_sensors x n_sensors`` grid (bilinear resize, as pbml-data does)."""
+    """Input fields ``(N, ny, nx, C)`` on an ``n_sensors x n_sensors`` grid (bilinear resize)."""
     if q.shape[1] == n_sensors and q.shape[2] == n_sensors:
         return q
     return jax.image.resize(q, (q.shape[0], n_sensors, n_sensors, q.shape[-1]), method="bilinear")

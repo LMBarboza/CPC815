@@ -121,7 +121,7 @@ axis and the padding on the $\ell = 6$ datasets.
 \end{table}
 
 \begin{itemize}
-  \item \textbf{Padding has the largest effect, and only on Burgers.} Without padding the Burgers error is
+  \item \textbf{On Burgers, padding has the largest effect, and it is harmful.} Without padding the Burgers error is
   1.1--1.2\% for every number of modes; with padding it is 2.5--3.5\%. Burgers is periodic, and the FFT treats the
   domain as periodic. Zero padding breaks that wrap-around, so the network has to learn the transport across the
   boundary through a band of zeros.
@@ -271,8 +271,8 @@ twice for DeepONet. Binary samples with many thin interfaces are much harder tha
 
 \subsection{Discontinuous inputs}
 On binary inputs the error of every model is 2.4--8.1 times larger than on log-normal inputs
-with the same correlation length. For DeepONet the factor is nearly constant (5--7): the coarse sensor grid and the global
-branch blur the interfaces at any length scale. For the FNO the factor falls from 7.9 at $\ell = 3$ to 2.4 at
+with the same correlation length. For DeepONet the factor is nearly constant (5.5--7.3): the branch compresses the whole input into $p$
+coefficients of a smooth trunk basis, which blurs the interfaces at any length scale. For the FNO the factor falls from 7.9 at $\ell = 3$ to 2.4 at
 $\ell = 12$. Its error on smooth inputs is close to its minimum at every $\ell$ (0.5--0.9\%), but on binary inputs it
 follows the density of interfaces, which the retained modes and the grid resolve less well as the inclusions shrink.
 Within this study the FNO is the more accurate model on discontinuous inputs, but also the one whose accuracy depends
@@ -287,7 +287,7 @@ and input type, so they are easier than $3\times3$: the short direction alone do
 \subsection{Cost}
 Table~\ref{tab:cost} summarizes the cost. The FNO has 16--24 times more parameters, and each step costs 5--7 times as
 much as a DeepONet step. Since it is trained for a quarter of the steps, its training time (14\,s) remains comparable to
-DeepONet's (8--11\,s), 1.3--1.7 times longer. DeepONet predicts the 200 test fields 20 times faster: one dense branch pass per function and
+DeepONet's (8--11\,s), 1.3--1.8 times longer. DeepONet predicts the 200 test fields 20 times faster: one branch pass per function and
 a dot product with a trunk basis that is the same for all functions, against four FFT layers per function on the
 (padded) grid.
 
@@ -311,11 +311,11 @@ a dot product with a trunk basis that is the same for all functions, against fou
 \end{figure}
 
 %==============================================================================
-\section{Representative results}
+\section{Predicted fields and training loss}
 \label{sec:representative}
 
 Figures~\ref{fig:fields_el} and~\ref{fig:fields_b} show each model's prediction for the test sample where the MLP
-branch is worst (seed-0 models), Figure~\ref{fig:hist} the test error distributions and Figure~\ref{fig:curves} the
+branch is worst, Figure~\ref{fig:hist} the test error distributions and Figure~\ref{fig:curves} the
 learning curves.
 
 On elasticity the FNO's error is small everywhere (1.8\%). The MLP branch captures the shape of the deflection but
